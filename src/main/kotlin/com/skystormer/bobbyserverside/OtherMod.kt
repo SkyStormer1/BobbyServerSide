@@ -18,15 +18,22 @@ object OtherMod {
     fun listen() = LSSApi.registerColumnConsumer(object : VoxelColumnConsumer {
         override fun onVoxelColumnReceived(level: ClientLevel, dimension: ResourceKey<Level>, chunkX: Int, chunkZ: Int, column: VoxelColumnData) {
             if (!Settings.current.enabled) return
+            // It takes a chunk as delivered unless told otherwise, and never sends it again then.
+            val handle = LSSApi.captureIngestFailureHandle()
+            val release = handle?.deferAcceptance()
+            val done: (Boolean) -> Unit = { saved ->
+                if (!saved) handle?.report()
+                release?.run()
+            }
             // Copied, as every mod is given the same ones.
             val sent = column.sections().map { Section(it.sectionY(), it.section().copy(), it.blockLight(), it.skyLight()) }
             Minecraft.getInstance().execute {
-                val land = BobbyServerSide.land?.takeIf { it.level === level } ?: return@execute
-                land.accept(chunkX, chunkZ, column.columnTimestamp(), sent.size * SECTION_BYTES) { land.complete(sent) }
+                val land = BobbyServerSide.land?.takeIf { it.level === level } ?: return@execute done(false)
+                land.accept(chunkX, chunkZ, column.columnTimestamp(), sent.size * SECTION_BYTES, done) { land.complete(sent) }
             }
         }
 
         // In sections; it slows down as this grows and stops at 6144.
-        override fun pendingIngestBacklog(): Int = (BobbyServerSide.land?.inWork ?: 0) * 4
+        override fun pendingIngestBacklog(): Int = BobbyServerSide.land?.let { it.inWork * it.level.sectionsCount } ?: 0
     })
 }

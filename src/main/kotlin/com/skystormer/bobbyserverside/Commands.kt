@@ -11,8 +11,8 @@ object Commands {
     fun register() = ClientCommandRegistrationCallback.EVENT.register { dispatcher, _ ->
         dispatcher.register(
             ClientCommands.literal("bobbyserver").executes { status().forEach(BobbyServerSide::say); 1 }
-                .then(set("on", "Switched on.") { enabled = true })
-                .then(set("off", "Switched off. What is in Bobby stays there.") { enabled = false })
+                .then(set("on", "Switched on.") { BobbyServerSide.switch(true) })
+                .then(set("off", "Switched off. What is in Bobby stays there.") { BobbyServerSide.switch(false) })
                 .then(
                     ClientCommands.literal("distance").then(
                         ClientCommands.argument("chunks", IntegerArgumentType.integer(0, Settings.MAX_DISTANCE)).executes {
@@ -24,8 +24,8 @@ object Commands {
                 )
                 .then(
                     ClientCommands.literal("visited")
-                        .then(set("update", "Land you visited is updated when the server has a newer copy.") { updateSeen = true })
-                        .then(set("keep", "Land you visited stays as you saw it. Rejoin for this to count everywhere.") { updateSeen = false }),
+                        .then(set("update", "Land you visited is updated when the server has a newer copy.") { updateSeen(true) })
+                        .then(set("keep", "Land you visited stays as it is now.") { updateSeen(false) }),
                 ),
         )
     }
@@ -34,6 +34,11 @@ object Commands {
         change(how)
         BobbyServerSide.say(said)
         1
+    }
+
+    private fun Settings.updateSeen(update: Boolean) {
+        updateSeen = update
+        BobbyServerSide.land?.wanted?.lookAgain()
     }
 
     private fun change(how: Settings.() -> Unit) = Settings.current.run {

@@ -3,6 +3,8 @@ package com.skystormer.bobbyserverside
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongArrayList
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
+import java.util.function.LongPredicate
+import kotlin.math.abs
 
 /**
  * Which chunks around you to ask the server for: the nearest first, each until it is answered, and again once the
@@ -19,7 +21,15 @@ class Wanted {
 
     /** Sent and being saved. */
     private val saving = LongOpenHashSet()
-    private val changedWhileSaving = LongOpenHashSet()
+
+    /** Changed on the server since it was asked for: what comes may be from before that, so it is asked for once more. */
+    private val changedMeanwhile = LongOpenHashSet()
+
+    /**
+     * Sent, but not saved. The server takes it as delivered and would answer that ours is up to date, unless it is
+     * asked for as if we had nothing.
+     */
+    private val lost = LongOpenHashSet()
 
     /** Asked for and not answered yet. */
     private val waiting = LongOpenHashSet()
@@ -49,7 +59,7 @@ class Wanted {
                 settled.contains(at) || saving.contains(at) || skip(at) -> {}
                 held.containsKey(at) -> {
                     chunks.add(at)
-                    times.add(held.get(at))
+                    times.add(if (lost.contains(at)) 0L else held.get(at))
                 }
                 lookingUp.size < MAX_LOOKING_UP && lookingUp.add(at) -> lookUp.add(at)
             }
@@ -62,6 +72,30 @@ class Wanted {
         return Next(lookUp.toLongArray(), chunks.toLongArray(), times.toLongArray())
     }
 
+    /** How much is remembered, of all chunks together. */
+    val remembered: Int get() = held.size + settled.size + failures.size + lost.size + changedMeanwhile.size
+
+    private var forgotAtX = Int.MIN_VALUE
+    private var forgotAtZ = Int.MIN_VALUE
+
+    /**
+     * Lets go of what is known of chunks further than [distance] away, or it would grow for as long as you travel: they
+     * are looked up again when you come back. Done once you have moved [FORGET_EVERY] chunks; false when it was not.
+     */
+    fun forgetFar(centreX: Int, centreZ: Int, distance: Int): Boolean {
+        fun away(x: Int, z: Int) = maxOf(abs(x.toLong() - centreX), abs(z.toLong() - centreZ))
+        if (away(forgotAtX, forgotAtZ) < FORGET_EVERY) return false
+        forgotAtX = centreX
+        forgotAtZ = centreZ
+        val far = LongPredicate { away(Protocol.x(it), Protocol.z(it)) > distance }
+        held.keys.removeIf(far)
+        settled.removeIf(far)
+        failures.keys.removeIf(far)
+        lost.removeIf(far)
+        changedMeanwhile.removeIf(far)
+        return true
+    }
+
     /** Bobby was looked at: what it has is from [time], and with [keep] it is not to be touched. */
     fun lookedUp(at: Long, time: Long, keep: Boolean) {
         lookingUp.remove(at)
@@ -69,31 +103,49 @@ class Wanted {
         if (keep) settled.add(at)
     }
 
-    /** False when it is not to be saved: another copy of it is being saved right now. */
+    /** Bobby's chunks are to be looked at afresh, as the rules changed. */
+    fun lookAgain() {
+        held.clear()
+        settled.clear()
+        failures.clear()
+    }
+
+    /** As [lookAgain], for one chunk. */
+    fun lookAgain(at: Long) {
+        held.remove(at)
+        settled.remove(at)
+    }
+
+    /** False when it is not to be saved now, as another copy of it is being saved: then it is asked for again. */
     fun arrived(at: Long): Boolean {
         waiting.remove(at)
-        if (!saving.add(at)) {
-            changedWhileSaving.add(at)
-            return false
-        }
-        return true
+        if (saving.add(at)) return true
+        changedMeanwhile.add(at)
+        lost.add(at)
+        return false
     }
 
     /** What arrived was saved (or left alone), and Bobby's is from [time] now; null when that failed. */
     fun saved(at: Long, time: Long?) {
         saving.remove(at)
-        val again = changedWhileSaving.remove(at)
+        val again = changedMeanwhile.remove(at)
         if (time != null) {
             held.put(at, time)
             failures.remove(at)
-        } else if (failures.addTo(at, 1L) + 1L < MAX_TRIES) return
+            // Not when a second copy came meanwhile: that one was not saved.
+            if (!again) lost.remove(at)
+        } else {
+            lost.add(at)
+            if (failures.addTo(at, 1L) + 1L < MAX_TRIES) return
+        }
         if (!again) settled.add(at)
     }
 
-    /** It could not be saved through no fault of its own, so it is asked for again. */
+    /** It was sent but let go of, through no fault of its own, so it is asked for again. */
     fun notSaved(at: Long) {
+        waiting.remove(at)
         saving.remove(at)
-        changedWhileSaving.remove(at)
+        lost.add(at)
     }
 
     /** The server was told to send nothing more for now. */
@@ -105,11 +157,12 @@ class Wanted {
     /** The server has nothing to send for it: ours is up to date, or there is no such chunk. */
     fun answered(at: Long) {
         waiting.remove(at)
-        settled.add(at)
+        lost.remove(at)
+        if (!changedMeanwhile.remove(at)) settled.add(at)
     }
 
     fun changed(at: Long) {
-        if (saving.contains(at)) changedWhileSaving.add(at)
+        if (saving.contains(at) || waiting.contains(at)) changedMeanwhile.add(at)
         settled.remove(at)
         failures.remove(at)
     }
@@ -126,6 +179,7 @@ class Wanted {
         const val SLOW_TICKS = 20
         const val MAX_LOOKING_UP = 2048
         const val MAX_TRIES = 3L
+        const val FORGET_EVERY = 8
 
         /** Calls [visit] for the square of [distance] chunks around a chunk, ring by ring, until it says false. */
         inline fun nearestFirst(centreX: Int, centreZ: Int, distance: Int, visit: (Long) -> Boolean) {

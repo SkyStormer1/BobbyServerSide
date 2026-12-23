@@ -106,8 +106,8 @@ class BobbyServerSideTest {
         assertEquals(Held(Origin.SERVER, 50), SavedChunk.held(saved.write(ChunkPos(0, 0), sections, 50, overSeen = false)))
         assertEquals(Held(Origin.SERVER_OVER_SEEN, 50), SavedChunk.held(saved.write(ChunkPos(0, 0), sections, 50, overSeen = true)))
         assertEquals(Held.NOTHING, SavedChunk.held(null))
-        assertEquals(Origin.BLUEMAP, SavedChunk.held(CompoundTag().apply { putBoolean("skysmapexposer_bluemap", true) }).origin)
-        assertEquals(Held(Origin.SEEN, 940), SavedChunk.held(CompoundTag().apply { putLong("age", 1_000_000) }), "Bobby's own, a minute early")
+        assertEquals(Origin.BLUEMAP, SavedChunk.held(CompoundTag().apply { putInt("DataVersion", version); putBoolean("skysmapexposer_bluemap", true) }).origin)
+        assertEquals(Held(Origin.SEEN, 940), SavedChunk.held(CompoundTag().apply { putInt("DataVersion", version); putLong("age", 1_000_000) }), "Bobby's own, a minute early")
     }
 
     @Test
@@ -115,6 +115,13 @@ class BobbyServerSideTest {
         val tag = saved.write(ChunkPos(0, 0), world { _, _ -> Blocks.STONE.defaultBlockState() }, 5, overSeen = false)
         tag.putInt("DataVersion", 1)
         assertNull(saved.read(tag))
+        // The server's own can be had again; yours cannot.
+        assertEquals(Origin.SERVER, SavedChunk.held(tag).origin)
+        assertEquals(Origin.BLUEMAP, SavedChunk.held(CompoundTag().apply { putInt("DataVersion", 1); putBoolean("skysmapexposer_bluemap", true) }).origin)
+        assertEquals(Origin.SEEN_OTHER_VERSION, SavedChunk.held(CompoundTag().apply { putInt("DataVersion", 1); putLong("age", 1_000_000) }).origin)
+        val over = saved.write(ChunkPos(0, 0), world { _, _ -> Blocks.STONE.defaultBlockState() }, 5, overSeen = true)
+        over.putInt("DataVersion", 1)
+        assertEquals(Origin.SEEN_OTHER_VERSION, SavedChunk.held(over).origin)
     }
 
     // --- What replaces what ---
@@ -130,6 +137,8 @@ class BobbyServerSideTest {
         assertEquals(Rules.Action.KEEP, action(Origin.SEEN, 10, 10))
         assertEquals(Rules.Action.KEEP, action(Origin.SEEN, 10, 11, update = false))
         assertEquals(Rules.Action.MERGE, action(Origin.SERVER_OVER_SEEN, 10, 11), "what was kept once stays kept")
+        assertEquals(Rules.Action.KEEP, action(Origin.SERVER_OVER_SEEN, 10, 11, update = false), "you visited that too")
+        assertEquals(Rules.Action.KEEP, action(Origin.SEEN_OTHER_VERSION, 0, Long.MAX_VALUE))
     }
 
     @Test
@@ -283,6 +292,84 @@ class BobbyServerSideTest {
         assertTrue(at in wanted.fresh(0).chunks, "and after a pause too")
     }
 
+    @Test
+    fun `what is far behind is forgotten, so travelling does not fill the memory, and it is looked up again on the way back`() {
+        val wanted = Wanted()
+        var most = 0
+        for (x in 0..5000 step 10) {
+            wanted.forgetFar(x, 0, 10)
+            Wanted.nearestFirst(x, 0, 5) { wanted.lookedUp(it, 7, keep = true); true }
+            most = maxOf(most, wanted.remembered)
+        }
+        assertTrue(most < 2 * 11 * 40, "$most")
+        wanted.forgetFar(0, 0, 10)
+        assertEquals(121, wanted.fresh(5).lookUp.size)
+        assertFalse(wanted.forgetFar(7, 0, 10), "not on every step")
+    }
+
+    /** Answers as the server does (its `IncomingRequestRouter`): what it sent once it only sends again to who says to have nothing. */
+    private class Server {
+        private val sent = HashSet<Long>()
+        fun sends(next: Wanted.Next, at: Long): Boolean = next.chunks.indexOf(at).let { it >= 0 && (sent.add(at) || next.times[it] == 0L) }
+        fun change(at: Long) = sent.remove(at)
+    }
+
+    @Test
+    fun `a newer copy that was let go of comes again, though the server takes it as delivered`() {
+        val at = Protocol.pack(0, 0)
+        val server = Server()
+        val wanted = Wanted().known(0, time = 5)
+        assertTrue(server.sends(wanted.fresh(0), at))
+        wanted.notSaved(at)
+        assertTrue(server.sends(wanted.fresh(0), at), "no room, or out of memory")
+        wanted.arrived(at)
+        wanted.saved(at, null)
+        assertTrue(server.sends(wanted.fresh(0), at), "or not saved")
+        wanted.arrived(at)
+        wanted.saved(at, 60)
+        assertFalse(at in wanted.fresh(0).chunks)
+        server.change(at)
+        wanted.changed(at)
+        assertEquals(60L, wanted.fresh(0).times[0], "and what we have counts again after that")
+    }
+
+    @Test
+    fun `a second copy that comes while the first is saved is not lost`() {
+        val at = Protocol.pack(0, 0)
+        val server = Server()
+        val wanted = Wanted().known(0, time = 5)
+        assertTrue(server.sends(wanted.fresh(0), at))
+        assertTrue(wanted.arrived(at))
+        assertFalse(wanted.arrived(at))
+        wanted.saved(at, 60)
+        assertTrue(server.sends(wanted.fresh(0), at))
+    }
+
+    @Test
+    fun `a change told of while the older copy is on its way is not missed`() {
+        val at = Protocol.pack(0, 0)
+        val wanted = Wanted().known(0)
+        wanted.fresh(0)
+        wanted.changed(at)
+        wanted.arrived(at)
+        wanted.saved(at, 60)
+        assertTrue(at in wanted.fresh(0).chunks)
+        wanted.changed(at)
+        wanted.answered(at)
+        assertTrue(at in wanted.fresh(0).chunks, "nor when the answer was that ours is up to date")
+        wanted.answered(at)
+        assertFalse(at in wanted.fresh(0).chunks)
+    }
+
+    @Test
+    fun `everything is looked at again when the rules change`() {
+        val wanted = Wanted()
+        wanted.fresh(1).lookUp.forEach { wanted.lookedUp(it, 5, keep = true) }
+        assertEquals(0, wanted.fresh(1).chunks.size)
+        wanted.lookAgain()
+        assertEquals(9, wanted.fresh(1).lookUp.size)
+    }
+
     // --- Memory ---
 
     @Test
@@ -343,6 +430,7 @@ class BobbyServerSideTest {
             Bootstrap.bootStrap()
         }
 
+        val version: Int get() = SharedConstants.getCurrentVersion().dataVersion().version()
         val biomes by lazy {
             val registry = MappedRegistry(Registries.BIOME, Lifecycle.stable())
             //? if >=26.3 {

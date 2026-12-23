@@ -18,8 +18,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.function.LongPredicate
 import java.util.function.Supplier
 
 /**
@@ -62,6 +64,7 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
     val mostWaitingBytes = AtomicLong()
     val inWork: Int get() = waiting.get()
     val yetToShow: Int get() = toShow.size
+    var longestShow = 0L
     val leftOut: Int get() = notShown.size
 
     /** Whether to ask for nothing more until some of what came is saved. */
@@ -74,12 +77,36 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
     fun unloadedReal(x: Int, z: Int) {
         val now = System.currentTimeMillis()
         val at = Protocol.pack(x, z)
-        real[at] = now
+        // Said long after the fact for some, see [forgetFar].
+        if (!real.replace(at, LOADED, now)) return
         wanted.leftRealChunk(at, now / 1000L)
     }
 
     /** Whether the chunk is the server's own now, or was a moment ago: Bobby saves it as you leave it, which takes a little. */
     private fun isReal(at: Long): Boolean = real[at]?.let { it == LOADED || System.currentTimeMillis() - it < SAVES_WITHIN_MS } == true
+
+    /**
+     * Client thread, every tick: forgets what is far away. The server tells of changes no further than it sends, at
+     * [serverDistance], so what is known of chunks beyond that must not be trusted when you come back either.
+     */
+    fun forgetFar(distance: Int, serverDistance: Int) {
+        val at = Minecraft.getInstance().player?.chunkPosition() ?: return
+        if (!wanted.forgetFar(at.x(), at.z(), minOf(distance + FORGET_BEYOND, serverDistance))) return
+        val now = System.currentTimeMillis()
+        // After a teleport the game lets go of some chunks without a word: they are not the server's any more.
+        for ((chunk, since) in real) if (since == LOADED && !isShownReal(Protocol.x(chunk), Protocol.z(chunk)) && real.replace(chunk, LOADED, now)) wanted.lookAgain(chunk)
+        real.values.removeIf { it != LOADED && now - it > SAVES_WITHIN_MS }
+        notShown.removeIf(LongPredicate { !bobby.shouldBeLoaded(Protocol.x(it), Protocol.z(it)) })
+    }
+
+    /** Client thread: whether the game has the server's own chunk there now, not one of Bobby's. */
+    private fun isShownReal(x: Int, z: Int) = bobby.getChunk(x, z) == null && level.chunkSource.getChunk(x, z, ChunkStatus.FULL, false) != null
+
+    /** Tells the server to send nothing more: it only goes by the last list. */
+    fun withdraw(): Protocol.Ask {
+        wanted.withdraw()
+        return Protocol.Ask(LongArray(0), LongArray(0))
+    }
 
     /** Client thread, every tick: the next list for the server, or null. */
     fun ask(distance: Int): Protocol.Ask? {
@@ -90,8 +117,7 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
             if (withdrawn) return null
             // Takes back what was asked for and not sent yet.
             withdrawn = true
-            wanted.withdraw()
-            return Protocol.Ask(LongArray(0), LongArray(0))
+            return withdraw()
         }
         withdrawn = false
         if (full) return null
@@ -100,17 +126,21 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
         return if (next.chunks.isEmpty()) null else Protocol.Ask(next.chunks, next.times)
     }
 
+    /** As it is in the file. Bobby's own `loadTag` says "nothing" for a chunk of another version of the game, which is still land of yours. */
+    private fun stored(pos: ChunkPos) = storage.read(pos)
+
     private fun lookUp(at: Long) {
-        storage.loadTag(ChunkPos(Protocol.x(at), Protocol.z(at))).handle { tag, error ->
+        stored(ChunkPos(Protocol.x(at), Protocol.z(at))).handle { tag, error ->
             // What cannot be read is not known to be anything, so it is left alone.
             val held = if (error == null) SavedChunk.held(tag.orElse(null)) else null
-            onClient { wanted.lookedUp(at, held?.time ?: 0L, keep = held == null || (held.origin == Origin.SEEN && !Settings.current.updateSeen)) }
+            onClient { wanted.lookedUp(at, held?.time ?: 0L, keep = held == null || held.origin == Origin.SEEN_OTHER_VERSION || (held.origin.hasSeenGround && !Settings.current.updateSeen)) }
         }
     }
 
     /** Client thread. */
     fun receive(chunk: Protocol.Chunk) {
         if (chunk.dimension != dimension) return
+        if (!Settings.current.enabled) return wanted.notSaved(Protocol.pack(chunk.x, chunk.z))
         accept(chunk.x, chunk.z, chunk.time, chunk.body.size.toLong()) {
             require(chunk.codec == 0.toByte()) { "packed as ${chunk.codec}, which was not asked for" }
             reader.read(chunk.body)
@@ -119,30 +149,39 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
 
     fun complete(sent: List<Section>): Array<Section> = reader.complete(sent)
 
-    /** Client thread. [sections] is called on a working thread. [time] is the second the chunk is from. */
-    fun accept(x: Int, z: Int, time: Long, bytes: Long, sections: () -> Array<Section>) {
+    /**
+     * Client thread. [sections] is called on a working thread. [time] is the second the chunk is from. [done] hears
+     * whether it was dealt with; false when it was let go of.
+     */
+    fun accept(x: Int, z: Int, time: Long, bytes: Long, done: (Boolean) -> Unit = {}, sections: () -> Array<Section>) {
         val at = Protocol.pack(x, z)
-        // Not marked as answered: it is asked for again once there is room.
-        if (waitingBytes.get() + bytes > MAX_BYTES) return
-        if (!wanted.arrived(at)) return
+        if (waitingBytes.get() + bytes > MAX_BYTES) {
+            wanted.notSaved(at)
+            return done(false)
+        }
+        if (!wanted.arrived(at)) return done(false)
         received.incrementAndGet()
         receivedBytes.addAndGet(bytes)
         waiting.incrementAndGet()
         waitingBytes.addAndGet(bytes).let { now -> mostWaitingBytes.accumulateAndGet(now, ::maxOf) }
         WORKERS.execute {
             var result: Long? = null
-            var outOfMemory = false
+            var again = false
             try {
                 if (!closed) result = save(ChunkPos(x, z), at, time, sections)
             } catch (e: OutOfMemoryError) {
                 MemoryGuard.game.ranOut()
-                outOfMemory = true
+                again = true
+            } catch (_: TimeoutException) {
+                // Bobby's files are busy, most likely with loading what you see: no fault of this chunk.
+                again = true
             } catch (e: Exception) {
                 if (failed.incrementAndGet() <= MAX_SAID) Log.warn("Could not save chunk {}, {}: {}", x, z, e.toString())
             } finally {
                 waiting.decrementAndGet()
                 waitingBytes.addAndGet(-bytes)
-                onClient { if (outOfMemory) wanted.notSaved(at) else wanted.saved(at, result) }
+                onClient { if (again) wanted.notSaved(at) else wanted.saved(at, result) }
+                done(result != null)
             }
         }
     }
@@ -151,7 +190,7 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
     private fun save(pos: ChunkPos, at: Long, time: Long, sent: () -> Array<Section>): Long {
         written.get(30, TimeUnit.SECONDS)
         val started = System.nanoTime()
-        val old = storage.loadTag(pos).get(30, TimeUnit.SECONDS).orElse(null)
+        val old = stored(pos).get(30, TimeUnit.SECONDS).orElse(null)
         val held = SavedChunk.held(old)
         val action = Rules.action(held, time, Settings.current.updateSeen)
         if (action == Rules.Action.KEEP) {
@@ -161,7 +200,7 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
         var sections = sent()
         var blockEntities = ListTag()
         if (action == Rules.Action.MERGE) {
-            // Saved by another version of the game: what it had cannot be told, so it stays whole.
+            // What it has cannot be told, so it stays whole.
             val mine = savedChunks.read(old!!) ?: return held.time.also { kept.incrementAndGet() }
             sections = KeepSeen.merge(sections, mine)
             blockEntities = SavedChunk.blockEntitiesStillThere(old, mine, sections, level.minSectionY)
@@ -172,7 +211,13 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
         if (closed || isReal(at)) return held.time
         storage.save(pos, tag)
         // Bobby writes on a thread of its own and says nothing back: waited for now and then, or it would pile up there.
-        if (saved.incrementAndGet() % WRITTEN_EVERY == 0) written = storage.synchronize(false)
+        if (saved.incrementAndGet() % WRITTEN_EVERY == 0) {
+            // Only to wait for: one failed write, maybe of Bobby's own, must not stop all that come after it.
+            written = storage.synchronize(false).exceptionally { error ->
+                if (failed.incrementAndGet() <= MAX_SAID) Log.warn("Bobby could not write a chunk: {}", error.toString())
+                null
+            }
+        }
         if (bobby.shouldBeLoaded(pos.x(), pos.z())) {
             if (roomToShow()) toShow.add(pos to ChunkSerializer.deserialize(pos, tag, level).right) else onClient { notShown.add(at) }
         }
@@ -190,14 +235,15 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
         showLeftOut()
         val started = System.nanoTime()
         while (System.nanoTime() - started < SHOW_NANOS) {
-            val (pos, chunk) = toShow.poll() ?: return
+            val (pos, chunk) = toShow.poll() ?: break
             val (x, z) = pos.x() to pos.z()
             if (!bobby.shouldBeLoaded(x, z)) continue
-            if (bobby.getChunk(x, z) == null && level.chunkSource.getChunk(x, z, ChunkStatus.FULL, false) != null) continue
+            if (isShownReal(x, z)) continue
             // In this order: the old one takes its light with it, and making the new one puts its own there. Also stops a load under way.
             bobby.unload(x, z, false)
             bobby.load(x, z, chunk.get())
         }
+        longestShow = maxOf(longestShow, System.nanoTime() - started)
     }
 
     private fun roomToShow() = MemoryGuard.game.level == MemoryGuard.Level.FINE
@@ -239,6 +285,7 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
         private const val MAX_WAITING = 2000
         private const val MAX_TO_SHOW = 1500
         private const val WRITTEN_EVERY = 64
+        private const val FORGET_BEYOND = 32
         private const val SHOW_AGAIN = 24
         private const val SHOW_NANOS = 4_000_000L
         private const val MAX_SAID = 5

@@ -27,6 +27,7 @@ object BobbyServerSide : ClientModInitializer {
     var land: Land? = null
         private set
     private var landProblem: String? = null
+    private var otherModProblem: String? = null
 
     override fun onInitializeClient() {
         Commands.register()
@@ -34,7 +35,13 @@ object BobbyServerSide : ClientModInitializer {
             Log.warn("Bobby is not installed, so there is nothing to do")
             return
         }
-        if (otherMod) OtherMod.listen() else listen()
+        if (!otherMod) listen()
+        else try {
+            OtherMod.listen()
+        } catch (e: LinkageError) {
+            otherModProblem = "This version of Voxy Server Side cannot hand its chunks on"
+            Log.warn("{}: {}", otherModProblem, e.toString())
+        }
         ClientPlayConnectionEvents.JOIN.register { _, _, client -> client.execute(::greet) }
         ClientPlayConnectionEvents.DISCONNECT.register { _, client -> client.execute(::left) }
         // Only for the server's own chunks: Bobby puts its own in another way.
@@ -57,9 +64,12 @@ object BobbyServerSide : ClientModInitializer {
             register(Protocol.Changed.TYPE, Protocol.Changed.CODEC)
         }
         ClientPlayNetworking.registerGlobalReceiver(Protocol.Welcome.TYPE) { it, _ ->
+            // A server whose plugin was reloaded asks to be greeted again in this way.
+            val greetAgain = it.version != Protocol.VERSION && welcome?.version == Protocol.VERSION && System.currentTimeMillis() - greetedAt > GREET_EVERY_MS
             if (it.flags >= 0) flags = it.flags
             welcome = it
             Log.info("The server answered: version {}, {}, {} chunks, flags {}", it.version, if (it.enabled) "on" else "off", it.distance, flags)
+            if (greetAgain) sendGreeting()
             if (!told && problem() == null) {
                 told = true
                 say("This server sends land. Saving up to ${distance()} chunks around you into Bobby.")
@@ -76,6 +86,10 @@ object BobbyServerSide : ClientModInitializer {
 
     private fun greet() {
         left()
+        sendGreeting()
+    }
+
+    private fun sendGreeting() {
         greetedAt = System.currentTimeMillis()
         if (otherMod || !ClientPlayNetworking.canSend(Protocol.Hello.TYPE)) return
         if (ClientPlayNetworking.canSend(Protocol.GameVersion.TYPE)) {
@@ -88,9 +102,20 @@ object BobbyServerSide : ClientModInitializer {
         welcome = null
         flags = 0
         told = false
+        closeLand()
+    }
+
+    private fun closeLand() {
         land?.close()
         land = null
         landProblem = null
+    }
+
+    /** Off means off at once: what was asked for is taken back. */
+    fun switch(on: Boolean) {
+        Settings.current.enabled = on
+        Settings.current.save()
+        if (!on && !otherMod && welcome?.enabled == true) land?.let { ClientPlayNetworking.send(it.withdraw()) }
     }
 
     private fun landOf(level: net.minecraft.client.multiplayer.ClientLevel): Land? {
@@ -104,12 +129,15 @@ object BobbyServerSide : ClientModInitializer {
     }
 
     private fun tick(client: Minecraft) {
-        val level = client.level ?: return
+        // Also when leaving was not heard of: the level would stay in memory.
+        val level = client.level ?: return closeLand()
         if (landProblem != null) return
         val land = landOf(level) ?: return
-        MemoryGuard.tickGame()
+        val problem = problem()
+        if (problem == null) MemoryGuard.tickGame()
         land.show()
-        if (otherMod || problem() != null || client.player?.isDeadOrDying != false) return
+        land.forgetFar(distance(), welcome?.distance?.takeIf { it > 0 } ?: Int.MAX_VALUE)
+        if (otherMod || problem != null || client.player?.isDeadOrDying != false) return
         land.ask(distance())?.let(ClientPlayNetworking::send)
     }
 
@@ -127,7 +155,7 @@ object BobbyServerSide : ClientModInitializer {
             !Settings.current.enabled -> "Switched off (/bobbyserver on)."
             Minecraft.getInstance().level == null -> "Not in a world."
             landProblem != null -> "$landProblem."
-            otherMod -> null
+            otherMod -> otherModProblem?.let { "$it." }
             welcome == null -> when {
                 !ClientPlayNetworking.canSend(Protocol.Hello.TYPE) -> "This server does not run Voxy Server Side or LOD Server Support."
                 System.currentTimeMillis() - greetedAt < ANSWERS_WITHIN_MS -> "Waiting for the server to answer."
@@ -152,4 +180,5 @@ object BobbyServerSide : ClientModInitializer {
     }
 
     private const val ANSWERS_WITHIN_MS = 10_000L
+    private const val GREET_EVERY_MS = 60_000L
 }

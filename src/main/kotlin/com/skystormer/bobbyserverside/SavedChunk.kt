@@ -28,9 +28,12 @@ enum class Origin {
 
     /** You were there. */
     SEEN,
+
+    /** Yours, saved by another version of the game: what is in it cannot be told, so it is not touched. */
+    SEEN_OTHER_VERSION,
     ;
 
-    val hasSeenGround: Boolean get() = this == SEEN || this == SERVER_OVER_SEEN
+    val hasSeenGround: Boolean get() = this >= SERVER_OVER_SEEN
 }
 
 /** What Bobby has of a chunk, and the second it is from (0: unknown, or not to be trusted as real). */
@@ -104,10 +107,13 @@ class SavedChunk(private val factory: PalettedContainerFactory, private val minS
         private const val OVER_SEEN = "bobbyserverside_over_seen"
         private const val MAP_EXPOSER = "skysmapexposer_bluemap"
 
+        private fun isOthers(saved: CompoundTag) = saved.getIntOr("DataVersion", 0) != dataVersion()
+
         private fun dataVersion() = SharedConstants.getCurrentVersion().dataVersion().version()
 
         fun held(saved: CompoundTag?): Held = when {
             saved == null -> Held.NOTHING
+            isOthers(saved) && (saved.getBooleanOr(OVER_SEEN, false) || (TIME !in saved && !saved.getBooleanOr(MAP_EXPOSER, false))) -> Held(Origin.SEEN_OTHER_VERSION, 0L)
             saved.getBooleanOr(OVER_SEEN, false) -> Held(Origin.SERVER_OVER_SEEN, saved.getLongOr(TIME, 0L))
             saved.getLongOr(TIME, 0L) != 0L -> Held(Origin.SERVER, saved.getLongOr(TIME, 0L))
             saved.getBooleanOr(MAP_EXPOSER, false) -> Held(Origin.BLUEMAP, 0L)

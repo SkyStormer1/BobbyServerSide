@@ -17,7 +17,8 @@ object Rules {
     fun action(held: Held, sentTime: Long, updateSeen: Boolean): Action = when (held.origin) {
         Origin.NOTHING, Origin.BLUEMAP -> Action.REPLACE
         Origin.SERVER -> if (sentTime < held.time) Action.KEEP else Action.REPLACE
-        Origin.SERVER_OVER_SEEN -> if (sentTime < held.time) Action.KEEP else Action.MERGE
+        Origin.SERVER_OVER_SEEN -> if (!updateSeen || sentTime < held.time) Action.KEEP else Action.MERGE
         Origin.SEEN -> if (!updateSeen || sentTime <= held.time) Action.KEEP else Action.MERGE
+        Origin.SEEN_OTHER_VERSION -> Action.KEEP
     }
 }
