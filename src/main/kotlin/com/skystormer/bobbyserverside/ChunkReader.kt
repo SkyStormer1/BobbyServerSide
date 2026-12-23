@@ -16,7 +16,17 @@ import net.minecraft.world.level.chunk.LevelChunkSection
 import net.minecraft.world.level.chunk.PalettedContainerFactory
 import java.util.concurrent.ConcurrentHashMap
 
-/** Turns a chunk the server sent into the game's own sections. Any thread. */
+/**
+ * File translation, part 1. This takes what the server sends and turns it into normal Minecraft chunk sections.
+ * Part 2 is [SavedChunk], which turns those into files Bobby can use. Safe to run on any thread.
+ *
+ * How the message works: first there's one big list of names for the whole chunk (`minecraft:oak_stairs[facing=east]`,
+ * `minecraft:plains`). Then come the sections, 16 blocks tall each. Repeating the names every time would waste space, so each
+ * section has its own small list (a palette) that points to the big list, and every block is just a number in that palette.
+ *
+ * Why names and not block IDs? Because the IDs change between Minecraft versions. With names, it doesn't matter if the server
+ * is on a different version than you.
+ */
 class ChunkReader(
     private val factory: PalettedContainerFactory,
     private val biomes: Registry<Biome>,
@@ -30,13 +40,15 @@ class ChunkReader(
         biomes.get(Identifier.parse("minecraft:plains")).orElse(null) ?: biomes.listElements().findFirst().orElseThrow()
     }
 
-    /** Every section of the world's height, from the bottom, air where the server sent none. */
+    /** Returns every section from the bottom of the world to the top. Sections the server didn't send are air. */
     fun read(body: ByteArray): Array<Section> {
         val column = WireSectionCursor.parse(body, WireSectionCursor.Layout.V20)
         val names = column.dictionary()
         return complete(column.sections().map { sent ->
+            // Everything starts as air, so I can skip air blocks below.
             val blocks = factory.createForBlockStates()
             val palette = sent.blocks().palette()!!.map { state(names[it]) }
+            // 0 bits per block means the whole section is the same block.
             if (sent.blocks().bits() == 0) {
                 val only = palette[0]
                 if (!only.isAir) each { x, y, z, _ -> blocks.getAndSetUnchecked(x, y, z, only) }
@@ -44,6 +56,7 @@ class ChunkReader(
                 val cells = WireSectionCursor.unpack(sent.blocks().data(), sent.blocks().bits(), 4096)
                 each { x, y, z, i -> palette[cells[i]].let { if (!it.isAir) blocks.getAndSetUnchecked(x, y, z, it) } }
             }
+            // Minecraft stores one biome for every 4 x 4 x 4 blocks, so a section has 64 of them.
             val biomeContainer = factory.createForBiomes()
             val biomePalette = sent.biomes().palette()!!.map { biome(names[it]) }
             val biomeCells = if (sent.biomes().bits() == 0) IntArray(64) else WireSectionCursor.unpack(sent.biomes().data(), sent.biomes().bits(), 64)
@@ -59,7 +72,12 @@ class ChunkReader(
         })
     }
 
-    /** Fills in what a server leaves out: light it does not know, the open sky above, and sections of air. */
+    /**
+     * The server skips some stuff to save space, but Bobby needs the full chunk, so I add it back:
+     * - sky light, if it wasn't sent. I work it out from the blocks;
+     * - sections that are just air;
+     * - full daylight in the empty sections above the ground.
+     */
     fun complete(sent: List<Section>): Array<Section> {
         var sections = sent.toTypedArray()
         if (hasSky && sections.isNotEmpty() && ClientSkyLightEstimator.lacksSkyLight(sections)) {
@@ -81,13 +99,13 @@ class ChunkReader(
         Identifier.tryParse(name)?.let { biomes.get(it).orElse(null) } ?: plains.also { Log.warn("This game has no biome {}: plains instead", name) }
     }
 
-    /** A block this game does not have, from a newer or modded server, becomes stone: air would be a hole. */
+    /** If your version doesn't have a block (newer or modded server), I use stone. Air would leave a hole. */
     private fun state(name: String): BlockState = states.getOrPut(name) {
         blockState(name) ?: Blocks.STONE.defaultBlockState().also { Log.warn("This game has no block {}: stone instead", name) }
     }
 
     companion object {
-        /** The block written as `minecraft:oak_stairs[facing=east,half=top]`, or null when there is none. */
+        /** Turns a name like `minecraft:oak_stairs[facing=east,half=top]` into a block, or null if it doesn't exist. */
         fun blockState(name: String): BlockState? {
             val parsed = try {
                 IdentityCodec.parse(name)

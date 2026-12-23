@@ -10,7 +10,7 @@ import net.minecraft.world.level.ChunkPos
 import java.nio.file.Files
 import java.nio.file.Path
 
-/** For testing: does what each line added to a file says, and says in the log every second how far it is. Not in the jar. */
+/** Only for testing, not in the released jar. Runs the commands you add to a text file, and logs its progress every second. */
 object TestDriver {
     private val file = Path.of(System.getProperty("bobbyserverside.test"))
     private var done = 0
@@ -51,9 +51,9 @@ object TestDriver {
                 val saved = bobby.storage.loadTag(ChunkPos(x shr 4, z shr 4)).get().orElse(null)
                 Log.info("TEST block {}: shown {}, saved chunk {}", rest, bobby.getChunk(x shr 4, z shr 4)?.getBlockState(BlockPos(x, y, z)), saved?.let(SavedChunk::held))
             }
-            // Takes up this many MB, or lets go of all of it with 0.
+            // Uses up this many MB of memory. 0 frees it all.
             "eat" -> if (rest == "0") eaten.clear() else repeat(rest.toInt() * 4) { eaten.add(ByteArray(1 shl 18)) }
-            // Makes a saved chunk look like one you visited in another version of the game; and how it is in the file.
+            // Makes a saved chunk look like you explored it in another Minecraft version, and shows what's in the file.
             "old", "raw" -> {
                 val (x, z) = rest.split(' ').map(String::toInt)
                 val storage = (client.level?.chunkSource as? ClientChunkCacheExt)?.bobby_getFakeChunkManager()?.storage ?: return

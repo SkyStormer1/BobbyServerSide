@@ -4,14 +4,14 @@ import com.google.gson.GsonBuilder
 import net.fabricmc.loader.api.FabricLoader
 import java.nio.file.Files
 
-/** Kept in `config/bobbyserverside.json`. */
+/** The settings, saved in `config/bobbyserverside.json`. */
 class Settings {
     var enabled = true
 
-    /** Chunks around you to ask for; 0 for as far as you see (your render distance, which is as far as Bobby shows). */
+    /** How many chunks around you to ask for. 0 means your render distance, which is as far as Bobby shows. */
     var distance = 0
 
-    /** Whether a newer copy from the server updates chunks you saw yourself. */
+    /** Whether a newer copy from the server may update chunks you explored. */
     var updateSeen = true
 
     fun save() {

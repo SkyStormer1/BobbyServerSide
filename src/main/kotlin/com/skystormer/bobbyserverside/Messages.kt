@@ -6,13 +6,13 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 import net.minecraft.resources.Identifier
 
 /**
- * The messages of LOD Server Support (also called Voxy Server Side), protocol 20, as that mod
- * defines them (MIT, see THIRD-PARTY-NOTICES). Only what is needed to be sent land.
+ * The messages of LOD Server Support (also called Voxy Server Side), protocol version 20, in the format that mod uses
+ * (MIT licence, see THIRD-PARTY-NOTICES). Only the ones needed to receive land.
  */
 object Protocol {
     const val VERSION = 20
 
-    /** "I can take chunks" and "I honour the server's wish that its land is not copied into map mods". */
+    /** Tells the server: "I can receive chunks" (1) and "I will follow your rule about not copying land into map mods" (8). */
     const val CAPABILITIES = 1 or 8
 
     const val FLAG_NO_MAPS = 1
@@ -23,7 +23,7 @@ object Protocol {
     const val UP_TO_DATE: Byte = 1
     const val NOT_GENERATED: Byte = 2
 
-    /** The most chunks asked for at once, as that mod's own client asks. */
+    /** The most chunks I ask for at once. That mod's own client uses the same number. */
     const val MAX_ASKED = 800
     private const val MAX_ANSWERS = 4096
     private const val MAX_CHANGED = 10_240
@@ -31,7 +31,7 @@ object Protocol {
 
     private fun <T : CustomPacketPayload> type(name: String) = CustomPacketPayload.Type<T>(Identifier.parse("lss:$name"))
 
-    /** The game's version, on its own channel: sent before [Hello]. */
+    /** My Minecraft version. Sent on its own channel, before [Hello]. */
     class GameVersion(val dataVersion: Int) : CustomPacketPayload {
         override fun type() = TYPE
 
@@ -55,8 +55,8 @@ object Protocol {
     }
 
     /**
-     * Every chunk still wanted, the nearest first: what is not in it any more is no longer wanted.
-     * With each, when what we have of it is from (seconds), or 0 for nothing.
+     * The list of chunks I still want, nearest first. A chunk that's no longer on the list is no longer wanted.
+     * Each has the time of the copy I already have (in seconds), or 0 if I have nothing.
      */
     class Ask(val chunks: LongArray, val times: LongArray) : CustomPacketPayload {
         override fun type() = TYPE
@@ -82,7 +82,7 @@ object Protocol {
         }
     }
 
-    /** The server's answer to [Hello]. A [version] other than ours has nothing else in it that can be read. */
+    /** The server's answer to [Hello]. If its [version] isn't mine, I can't read the rest. */
     class Welcome(val version: Int, val enabled: Boolean, val distance: Int, val generates: Boolean, val flags: Int) : CustomPacketPayload {
         override fun type() = TYPE
 
@@ -102,7 +102,7 @@ object Protocol {
                         val distance = buf.readVarInt()
                         val generates = buf.readBoolean()
                         if (buf.isReadable) buf.readVarInt() // the server's game version
-                        // Left out when they have not changed.
+                        // The server leaves the flags out if they didn't change.
                         Welcome(version, enabled, distance, generates, if (buf.isReadable) buf.readVarInt() else -1)
                     }
                     buf.skipBytes(buf.readableBytes())
@@ -112,7 +112,7 @@ object Protocol {
         }
     }
 
-    /** A chunk as it was at [time] (seconds); [body] is read by [ChunkReader]. */
+    /** One chunk, as it was at [time] (in seconds). [ChunkReader] reads the [body]. */
     class Chunk(val x: Int, val z: Int, val dimension: String, val time: Long, val source: Byte, val codec: Byte, val body: ByteArray) : CustomPacketPayload {
         override fun type() = TYPE
 
@@ -129,7 +129,7 @@ object Protocol {
         }
     }
 
-    /** For chunks asked for that need none sent: [UP_TO_DATE] or [NOT_GENERATED]. */
+    /** The answer for chunks the server doesn't need to send: [UP_TO_DATE] or [NOT_GENERATED]. */
     class Answers(val kinds: ByteArray, val chunks: LongArray) : CustomPacketPayload {
         override fun type() = TYPE
 
@@ -154,7 +154,7 @@ object Protocol {
         }
     }
 
-    /** Chunks that changed on the server since they were sent. */
+    /** Chunks that changed on the server after it sent them. */
     class Changed(val chunks: LongArray) : CustomPacketPayload {
         override fun type() = TYPE
 
@@ -179,7 +179,7 @@ object Protocol {
         return count
     }
 
-    /** A chunk's position as these messages have it. The game packs its own the other way round. */
+    /** Packs a chunk position the way these messages do. Minecraft packs x and z the other way around. */
     fun pack(x: Int, z: Int): Long = (x.toLong() shl 32) or (z.toLong() and 0xFFFFFFFFL)
     fun x(packed: Long): Int = (packed shr 32).toInt()
     fun z(packed: Long): Int = packed.toInt()

@@ -4,12 +4,11 @@ import net.minecraft.client.Minecraft
 import java.util.Locale
 
 /**
- * How close the game is to running out of memory, as Sky's Map Exposer measures it (its `MemoryGuard`). At
- * [Level.CLOSE] chunks are still saved but no more are shown, as each one shown stays in memory; at [Level.LOW]
- * none are asked for either.
+ * Watches how close the game is to running out of memory, same as Sky's Map Exposer. At [Level.CLOSE] I still save chunks but
+ * stop showing new ones, because every chunk you can see stays in memory. At [Level.LOW] I stop asking for chunks too.
  *
- * What is in use at one moment counts rubbish Java has not cleared yet, so it is the least in use over the last
- * few seconds ([BUCKET_MS]) that is judged: about what is left after a clear-out.
+ * Java counts garbage it hasn't cleaned up yet as "in use", so that number is always too high. I use the lowest number from
+ * the last few seconds ([BUCKET_MS]) instead, which is a lot closer to the truth.
  */
 class MemoryGuard(
     /** The share of the memory the game may have that is in use, 0 to 1. */
@@ -99,7 +98,7 @@ class MemoryGuard(
     }
 }
 
-/** Lets something be said once, and not again for [everyMs], whatever happens meanwhile. */
+/** Says something once, then stays quiet about it for [everyMs]. */
 class Seldom(private val everyMs: Long = 60 * 60_000L) {
     private var last: Long? = null
 

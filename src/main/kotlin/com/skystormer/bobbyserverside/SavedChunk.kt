@@ -13,37 +13,50 @@ import net.minecraft.world.level.chunk.LevelChunkSection
 import net.minecraft.world.level.chunk.PalettedContainer
 import net.minecraft.world.level.chunk.PalettedContainerFactory
 
-/** Where a chunk Bobby has came from, the least worth keeping first. */
+/** Where a chunk in Bobby came from. Goes from least important to keep to most important. */
 enum class Origin {
     NOTHING,
 
-    /** Rebuilt from BlueMap by Sky's Map Exposer. */
+    /** Made from BlueMap by Sky's Map Exposer. Only happens if you use that mod too. This mod doesn't need it. */
     BLUEMAP,
 
     /** Sent by the server. */
     SERVER,
 
-    /** Sent by the server over a chunk you saw yourself, with what the server hides kept. */
+    /** Sent by the server for a chunk you had explored. The blocks the server hides were kept from your copy. */
     SERVER_OVER_SEEN,
 
-    /** You were there. */
+    /** You explored it yourself. */
     SEEN,
 
-    /** Yours, saved by another version of the game: what is in it cannot be told, so it is not touched. */
+    /** You explored it in another Minecraft version. I can't read it, so I don't touch it. */
     SEEN_OTHER_VERSION,
     ;
 
     val hasSeenGround: Boolean get() = this >= SERVER_OVER_SEEN
 }
 
-/** What Bobby has of a chunk, and the second it is from (0: unknown, or not to be trusted as real). */
+/** What Bobby has for a chunk, and its time in seconds. 0 means the time is unknown or the chunk isn't the real thing. */
 data class Held(val origin: Origin, val time: Long) {
     companion object {
         val NOTHING = Held(Origin.NOTHING, 0L)
     }
 }
 
-/** Chunks in the form Bobby saves them, which is the game's own. The note of where one came from is inside it. */
+/**
+ * File translation, part 2. This takes the sections from [ChunkReader] and turns them into the format Bobby saves. It can also
+ * go the other way and read a chunk Bobby already saved.
+ *
+ * Bobby saves chunks the same way Minecraft saves worlds: region files (`r.0.0.mca`) with one NBT tag per chunk. So I just make
+ * the same tag Minecraft would, and Bobby treats it like a chunk it saved itself. What's in the tag:
+ * - `DataVersion`: the Minecraft version that saved it. Bobby won't load chunks from another version until you upgrade them;
+ * - `sections`: blocks, biomes and light. I use Minecraft's own code to write these so the format is always right;
+ * - `block_entities`: chests, signs and so on. The server never sends these, so if there are any, they're yours ([blockEntitiesStillThere]);
+ * - my own notes, `bobbyserverside_time` and `bobbyserverside_over_seen`. Minecraft and Bobby just ignore them.
+ *
+ * The notes are how I know if a chunk came from the server or if you actually explored it. I keep them inside the chunk instead
+ * of in a separate file so they can't get mixed up. Delete Bobby's folder and the notes are gone too.
+ */
 class SavedChunk(private val factory: PalettedContainerFactory, private val minSection: Int, private val sectionCount: Int) {
 
     fun write(pos: ChunkPos, sections: Array<Section>, time: Long, overSeen: Boolean, blockEntities: ListTag = ListTag()): CompoundTag {
@@ -54,6 +67,7 @@ class SavedChunk(private val factory: PalettedContainerFactory, private val minS
         root.putInt("zPos", pos.z())
         root.putBoolean("isLightOn", true)
         root.putString("Status", "full")
+        // My note: how old the server's copy is. If this is here, the chunk came from the server.
         root.putLong(TIME, time)
         if (overSeen) root.putBoolean(OVER_SEEN, true)
         val blockCodec = factory.blockStatesContainerCodec()
@@ -68,7 +82,7 @@ class SavedChunk(private val factory: PalettedContainerFactory, private val minS
             section.skyLight?.takeIf { !it.isEmpty }?.let { tag.putByteArray("SkyLight", it.data) }
             list.add(tag)
         }
-        // Open sky over the top of the world.
+        // Daylight above the top of the world.
         val above = CompoundTag()
         above.putByte("Y", (minSection + sectionCount).toByte())
         above.putByteArray("SkyLight", ByteArray(2048) { -1 })
@@ -78,7 +92,10 @@ class SavedChunk(private val factory: PalettedContainerFactory, private val minS
         return root
     }
 
-    /** Every section of [saved] from the bottom, or null when it cannot be read as this game version's. */
+    /**
+     * Goes the other way: reads a chunk Bobby saved so I can compare it with what the server sent. Returns null if it can't be read,
+     * like when it's from another Minecraft version. If that happens, leave the chunk alone! "Can't read it" doesn't mean "nothing there".
+     */
     fun read(saved: CompoundTag): Array<Section>? {
         if (saved.getIntOr("DataVersion", 0) != dataVersion()) return null
         val found = arrayOfNulls<Section>(sectionCount)
@@ -88,7 +105,7 @@ class SavedChunk(private val factory: PalettedContainerFactory, private val minS
             if (i !in 0 until sectionCount) continue
             val states = tag.get("block_states") ?: continue
             val blocks = blockCodec.parse(NbtOps.INSTANCE, states).result().orElse(null) as? PalettedContainer ?: return null
-            // Only its blocks are looked at, unless the whole section is kept: then as it was saved.
+            // Usually only the blocks are used. If the whole section is kept, its biomes and light are needed too.
             found[i] = Section(minSection + i, LevelChunkSection(blocks, biomes(tag) ?: return null).also { it.recalcBlockCounts() }, light(tag, "BlockLight"), light(tag, "SkyLight"))
         }
         return Array(sectionCount) { found[it] ?: Section(minSection + it, LevelChunkSection(factory), null, null) }
@@ -111,19 +128,23 @@ class SavedChunk(private val factory: PalettedContainerFactory, private val minS
 
         private fun dataVersion() = SharedConstants.getCurrentVersion().dataVersion().version()
 
+        /**
+         * Checks the notes to see where a chunk came from. No note? Then I assume you explored it.
+         * I'd rather keep a chunk I didn't need to than replace land you actually went to.
+         */
         fun held(saved: CompoundTag?): Held = when {
             saved == null -> Held.NOTHING
             isOthers(saved) && (saved.getBooleanOr(OVER_SEEN, false) || (TIME !in saved && !saved.getBooleanOr(MAP_EXPOSER, false))) -> Held(Origin.SEEN_OTHER_VERSION, 0L)
-            // Bobby cannot show it, so it is had again whole, whatever its time.
+            // Bobby can't show it, so download it again no matter how new it is.
             isOthers(saved) && TIME in saved -> Held(Origin.SERVER, 0L)
             saved.getBooleanOr(OVER_SEEN, false) -> Held(Origin.SERVER_OVER_SEEN, saved.getLongOr(TIME, 0L))
             saved.getLongOr(TIME, 0L) != 0L -> Held(Origin.SERVER, saved.getLongOr(TIME, 0L))
             saved.getBooleanOr(MAP_EXPOSER, false) -> Held(Origin.BLUEMAP, 0L)
-            // Bobby notes the millisecond it saved a chunk. Counted a minute early, as clocks differ.
+            // Bobby stores when it saved a chunk. I count it as a minute older, since your clock and the server's might not match.
             else -> Held(Origin.SEEN, (saved.getLongOr("age", 0L) / 1000L - 60L).coerceAtLeast(0L))
         }
 
-        /** What is in chests, on signs and so on, where the block it belongs to is still there. */
+        /** Keeps the data of chests, signs and so on, but only if that block is still there. */
         fun blockEntitiesStillThere(saved: CompoundTag, old: Array<Section>, now: Array<Section>, minSection: Int): ListTag {
             val kept = ListTag()
             for (tag: Tag in saved.getListOrEmpty("block_entities")) {

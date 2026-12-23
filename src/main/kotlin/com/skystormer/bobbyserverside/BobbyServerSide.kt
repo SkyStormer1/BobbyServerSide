@@ -15,7 +15,7 @@ object BobbyServerSide : ClientModInitializer {
 
     private fun has(vararg ids: String) = ids.any(FabricLoader.getInstance()::isModLoaded)
 
-    /** That mod on this side too: it does the asking then, and hands on what it gets ([OtherMod]). */
+    /** True if the server's mod is also installed on the client. Then it asks for the chunks and shares them with me ([OtherMod]). */
     val otherMod by lazy { has("lss", "vss", "voxy-server-side") }
     private val mapMod by lazy { has("xaeroworldmap", "journeymap") }
 
@@ -45,7 +45,7 @@ object BobbyServerSide : ClientModInitializer {
         }
         ClientPlayConnectionEvents.JOIN.register { _, _, client -> client.execute(::greet) }
         ClientPlayConnectionEvents.DISCONNECT.register { _, client -> client.execute(::left) }
-        // Only for the server's own chunks: Bobby puts its own in another way.
+        // These only fire for real chunks. Bobby adds its own chunks in a different way.
         ClientChunkEvents.CHUNK_LOAD.register { level, chunk -> landOf(level)?.loadedReal(chunk.pos.x(), chunk.pos.z()) }
         ClientChunkEvents.CHUNK_UNLOAD.register { level, chunk -> landOf(level)?.unloadedReal(chunk.pos.x(), chunk.pos.z()) }
         ClientTickEvents.END_CLIENT_TICK.register(::tick)
@@ -65,8 +65,8 @@ object BobbyServerSide : ClientModInitializer {
             register(Protocol.Changed.TYPE, Protocol.Changed.CODEC)
         }
         ClientPlayNetworking.registerGlobalReceiver(Protocol.Welcome.TYPE) { it, _ ->
-            // A server whose plugin was reloaded asks to be greeted again in this way.
-            // Not more than once a minute.
+            // After a plugin reload, the server sends this to ask for a new hello.
+            // Answer at most once a minute.
             greetingOwed = it.version != Protocol.VERSION && (greetingOwed || welcome?.version == Protocol.VERSION)
             if (it.flags >= 0) flags = it.flags
             welcome = it
@@ -113,7 +113,7 @@ object BobbyServerSide : ClientModInitializer {
         landProblem = null
     }
 
-    /** Off means off at once: what was asked for is taken back. */
+    /** Turning it off works right away: anything I asked for is cancelled. */
     fun switch(on: Boolean) {
         Settings.current.enabled = on
         Settings.current.save()
@@ -123,7 +123,7 @@ object BobbyServerSide : ClientModInitializer {
     private fun landOf(level: net.minecraft.client.multiplayer.ClientLevel): Land? {
         land?.let { if (it.level === level) return it }
         land?.close()
-        // From the first chunk on, so the ones already there are known to be real.
+        // Start at the first chunk, so I know which chunks are real from the beginning.
         val made = Land.of(level)
         land = made.getOrNull()
         landProblem = made.exceptionOrNull()?.message
@@ -131,7 +131,7 @@ object BobbyServerSide : ClientModInitializer {
     }
 
     private fun tick(client: Minecraft) {
-        // Also when leaving was not heard of: the level would stay in memory.
+        // Do this even if I missed the leave event, or the old world would stay in memory.
         val level = client.level ?: return closeLand()
         if (landProblem != null) return
         val land = landOf(level) ?: return
@@ -144,13 +144,13 @@ object BobbyServerSide : ClientModInitializer {
         land.ask(distance())?.let(ClientPlayNetworking::send)
     }
 
-    /** How far to ask: as far as you see, or as set, and never further than the server sends. */
+    /** How far to ask: your render distance or your setting, but never further than the server sends. */
     fun distance(): Int {
         val mine = Settings.current.distance.takeIf { it > 0 } ?: Minecraft.getInstance().options.renderDistance().get()
         return welcome?.let { minOf(mine, it.distance) } ?: mine
     }
 
-    /** Why nothing is asked for, or null. */
+    /** The reason I'm not asking for land, or null if everything is fine. */
     fun problem(): String? {
         val welcome = welcome
         return when {
@@ -170,7 +170,7 @@ object BobbyServerSide : ClientModInitializer {
                 flags and Protocol.FLAG_OFF_WORLD != 0 -> "The server sends no land in this world."
                 else -> "The server has sending land switched off."
             }
-            // Map mods map what Bobby shows, so saving it would put it on the map all the same.
+            // Map mods draw what Bobby shows, so saving it would put it on the map anyway.
             flags and Protocol.FLAG_NO_MAPS != 0 && mapMod ->
                 "This server asks that its land is not copied into map mods, and yours would map what Bobby shows."
             welcome.distance <= 0 -> "The server sends no land in this world."
