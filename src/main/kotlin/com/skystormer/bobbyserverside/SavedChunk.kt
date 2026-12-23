@@ -114,6 +114,8 @@ class SavedChunk(private val factory: PalettedContainerFactory, private val minS
         fun held(saved: CompoundTag?): Held = when {
             saved == null -> Held.NOTHING
             isOthers(saved) && (saved.getBooleanOr(OVER_SEEN, false) || (TIME !in saved && !saved.getBooleanOr(MAP_EXPOSER, false))) -> Held(Origin.SEEN_OTHER_VERSION, 0L)
+            // Bobby cannot show it, so it is had again whole, whatever its time.
+            isOthers(saved) && TIME in saved -> Held(Origin.SERVER, 0L)
             saved.getBooleanOr(OVER_SEEN, false) -> Held(Origin.SERVER_OVER_SEEN, saved.getLongOr(TIME, 0L))
             saved.getLongOr(TIME, 0L) != 0L -> Held(Origin.SERVER, saved.getLongOr(TIME, 0L))
             saved.getBooleanOr(MAP_EXPOSER, false) -> Held(Origin.BLUEMAP, 0L)

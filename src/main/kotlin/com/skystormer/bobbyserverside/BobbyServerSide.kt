@@ -23,6 +23,7 @@ object BobbyServerSide : ClientModInitializer {
     private var flags = 0
     private var greetedAt = 0L
     private var told = false
+    private var greetingOwed = false
 
     var land: Land? = null
         private set
@@ -65,11 +66,11 @@ object BobbyServerSide : ClientModInitializer {
         }
         ClientPlayNetworking.registerGlobalReceiver(Protocol.Welcome.TYPE) { it, _ ->
             // A server whose plugin was reloaded asks to be greeted again in this way.
-            val greetAgain = it.version != Protocol.VERSION && welcome?.version == Protocol.VERSION && System.currentTimeMillis() - greetedAt > GREET_EVERY_MS
+            // Not more than once a minute.
+            greetingOwed = it.version != Protocol.VERSION && (greetingOwed || welcome?.version == Protocol.VERSION)
             if (it.flags >= 0) flags = it.flags
             welcome = it
             Log.info("The server answered: version {}, {}, {} chunks, flags {}", it.version, if (it.enabled) "on" else "off", it.distance, flags)
-            if (greetAgain) sendGreeting()
             if (!told && problem() == null) {
                 told = true
                 say("This server sends land. Saving up to ${distance()} chunks around you into Bobby.")
@@ -90,6 +91,7 @@ object BobbyServerSide : ClientModInitializer {
     }
 
     private fun sendGreeting() {
+        greetingOwed = false
         greetedAt = System.currentTimeMillis()
         if (otherMod || !ClientPlayNetworking.canSend(Protocol.Hello.TYPE)) return
         if (ClientPlayNetworking.canSend(Protocol.GameVersion.TYPE)) {
@@ -134,7 +136,8 @@ object BobbyServerSide : ClientModInitializer {
         if (landProblem != null) return
         val land = landOf(level) ?: return
         val problem = problem()
-        if (problem == null) MemoryGuard.tickGame()
+        MemoryGuard.tickGame(say = problem == null)
+        if (greetingOwed && System.currentTimeMillis() - greetedAt > GREET_EVERY_MS) sendGreeting()
         land.show()
         land.forgetFar(distance(), welcome?.distance?.takeIf { it > 0 } ?: Int.MAX_VALUE)
         if (otherMod || problem != null || client.player?.isDeadOrDying != false) return

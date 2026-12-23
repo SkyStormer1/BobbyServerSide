@@ -43,6 +43,10 @@ Chat says so once, and then not again for an hour; `/bobbyserver` always does. W
   (unless the server's mod is on your side too: this mod is not told then).
 - Land from Bobby's `bobby-fallback` world is not looked at: the server's is saved and shown over it.
 - Servers behind one address (a lobby and a survival world) share one folder in Bobby, with or without this mod.
+- The server only tells of changes within the distance it sends to. What is built just beyond that while you are away may
+  show only after you rejoin.
+- With the server's mod on your side too, it never sends a chunk twice: what came before this mod was there, or while it was
+  off, comes only after that mod's `/lss reset`.
 - It speaks version 20 of the server mod's messages. A server speaking only another version sends nothing.
 
 ## Credits

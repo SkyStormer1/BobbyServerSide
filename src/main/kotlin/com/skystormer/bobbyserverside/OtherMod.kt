@@ -13,6 +13,7 @@ import net.minecraft.world.level.Level
  * signs up. It asks for none twice: what it got before this mod was there comes only after its `/lss reset`.
  */
 object OtherMod {
+    private const val STOP = 6144
     private const val SECTION_BYTES = 8192L
 
     fun listen() = LSSApi.registerColumnConsumer(object : VoxelColumnConsumer {
@@ -34,6 +35,7 @@ object OtherMod {
         }
 
         // In sections; it slows down as this grows and stops at 6144.
-        override fun pendingIngestBacklog(): Int = BobbyServerSide.land?.let { it.inWork * it.level.sectionsCount } ?: 0
+        override fun pendingIngestBacklog(): Int =
+            if (MemoryGuard.game.level == MemoryGuard.Level.LOW) STOP else BobbyServerSide.land?.let { it.inWork * it.level.sectionsCount } ?: 0
     })
 }

@@ -31,6 +31,9 @@ class Wanted {
      */
     private val lost = LongOpenHashSet()
 
+    /** Of [waiting], those asked for as if we had nothing. */
+    private val askedAsNothing = LongOpenHashSet()
+
     /** Asked for and not answered yet. */
     private val waiting = LongOpenHashSet()
     private val failures = Long2LongOpenHashMap()
@@ -69,6 +72,8 @@ class Wanted {
         lastAsked = chunks.size
         waiting.clear()
         waiting.addAll(chunks)
+        askedAsNothing.clear()
+        for (i in chunks.indices) if (times.getLong(i) == 0L) askedAsNothing.add(chunks.getLong(i))
         return Next(lookUp.toLongArray(), chunks.toLongArray(), times.toLongArray())
     }
 
@@ -91,8 +96,9 @@ class Wanted {
         held.keys.removeIf(far)
         settled.removeIf(far)
         failures.keys.removeIf(far)
-        lost.removeIf(far)
         changedMeanwhile.removeIf(far)
+        // The server remembers what it sent for as long as you are on, so what of it was lost must not be forgotten here;
+        // there are only ever as many as did not go well.
         return true
     }
 
@@ -136,6 +142,7 @@ class Wanted {
             if (!again) lost.remove(at)
         } else {
             lost.add(at)
+            settled.remove(at)
             if (failures.addTo(at, 1L) + 1L < MAX_TRIES) return
         }
         if (!again) settled.add(at)
@@ -146,6 +153,7 @@ class Wanted {
         waiting.remove(at)
         saving.remove(at)
         lost.add(at)
+        settled.remove(at)
     }
 
     /** The server was told to send nothing more for now. */
@@ -157,6 +165,8 @@ class Wanted {
     /** The server has nothing to send for it: ours is up to date, or there is no such chunk. */
     fun answered(at: Long) {
         waiting.remove(at)
+        // Asked for again while it was on its way, the server answers that it was delivered: that is not known yet, or not true.
+        if (saving.contains(at) || (lost.contains(at) && !askedAsNothing.contains(at))) return
         lost.remove(at)
         if (!changedMeanwhile.remove(at)) settled.add(at)
     }

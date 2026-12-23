@@ -72,10 +72,10 @@ class MemoryGuard(
         val game = MemoryGuard()
         private val warnings = Seldom()
 
-        /** Client thread, each tick while land is taken in: measures, and says so in chat, once in a good while. */
-        fun tickGame() {
+        /** Client thread, each tick: measures, and with [say] says so in chat, once in a good while. */
+        fun tickGame(say: Boolean) {
             game.tick()
-            if (game.level == Level.FINE || !warnings.now(System.nanoTime() / 1_000_000L)) return
+            if (!say || game.level == Level.FINE || !warnings.now(System.nanoTime() / 1_000_000L)) return
             val text = "${describe()} Your render distance is ${renderDistance()}: ${lower(renderDistance())} would need about half as much. " +
                 "/bobbyserver says how it is going."
             Log.warn("{}", text)

@@ -116,7 +116,7 @@ class BobbyServerSideTest {
         tag.putInt("DataVersion", 1)
         assertNull(saved.read(tag))
         // The server's own can be had again; yours cannot.
-        assertEquals(Origin.SERVER, SavedChunk.held(tag).origin)
+        assertEquals(Held(Origin.SERVER, 0L), SavedChunk.held(tag), "asked for as if there were nothing, as Bobby cannot show it")
         assertEquals(Origin.BLUEMAP, SavedChunk.held(CompoundTag().apply { putInt("DataVersion", 1); putBoolean("skysmapexposer_bluemap", true) }).origin)
         assertEquals(Origin.SEEN_OTHER_VERSION, SavedChunk.held(CompoundTag().apply { putInt("DataVersion", 1); putLong("age", 1_000_000) }).origin)
         val over = saved.write(ChunkPos(0, 0), world { _, _ -> Blocks.STONE.defaultBlockState() }, 5, overSeen = true)
@@ -307,18 +307,33 @@ class BobbyServerSideTest {
         assertFalse(wanted.forgetFar(7, 0, 10), "not on every step")
     }
 
-    /** Answers as the server does (its `IncomingRequestRouter`): what it sent once it only sends again to who says to have nothing. */
-    private class Server {
+    /**
+     * Answers as the server does (its `IncomingRequestRouter`): what it has begun to send it only sends again to who says to
+     * have nothing. Anyone else is told at once that theirs is up to date, even while the chunk is still on its way.
+     */
+    private class Server(private val wanted: Wanted) {
         private val sent = HashSet<Long>()
-        fun sends(next: Wanted.Next, at: Long): Boolean = next.chunks.indexOf(at).let { it >= 0 && (sent.add(at) || next.times[it] == 0L) }
-        fun change(at: Long) = sent.remove(at)
+
+        /** Whether [at] is sent for the list [next]; if it was asked for and is not, the answer goes to [wanted]. */
+        fun sends(next: Wanted.Next, at: Long): Boolean {
+            val i = next.chunks.indexOf(at)
+            if (i < 0) return false
+            if (sent.add(at) || next.times[i] == 0L) return true
+            wanted.answered(at)
+            return false
+        }
+
+        fun change(at: Long) {
+            sent.remove(at)
+            wanted.changed(at)
+        }
     }
 
     @Test
     fun `a newer copy that was let go of comes again, though the server takes it as delivered`() {
         val at = Protocol.pack(0, 0)
-        val server = Server()
         val wanted = Wanted().known(0, time = 5)
+        val server = Server(wanted)
         assertTrue(server.sends(wanted.fresh(0), at))
         wanted.notSaved(at)
         assertTrue(server.sends(wanted.fresh(0), at), "no room, or out of memory")
@@ -329,15 +344,45 @@ class BobbyServerSideTest {
         wanted.saved(at, 60)
         assertFalse(at in wanted.fresh(0).chunks)
         server.change(at)
-        wanted.changed(at)
         assertEquals(60L, wanted.fresh(0).times[0], "and what we have counts again after that")
+    }
+
+    @Test
+    fun `asked for again while it is on its way, it is not taken as delivered`() {
+        val at = Protocol.pack(0, 0)
+        // The answer first, then the chunk; the chunk first, then the answer; the answer while it is being saved.
+        for (order in 0..2) for (fails in listOf(false, true)) {
+            val wanted = Wanted().known(0, time = 5)
+            val server = Server(wanted)
+            assertTrue(server.sends(wanted.fresh(0), at))
+            val again = wanted.fresh(0)
+            if (order == 0) assertFalse(server.sends(again, at))
+            if (fails && order == 1) wanted.notSaved(at) else wanted.arrived(at)
+            if (order > 0) assertFalse(server.sends(again, at))
+            if (!(fails && order == 1)) wanted.saved(at, if (fails) null else 60)
+            assertEquals(fails, server.sends(wanted.fresh(0), at), "order $order, fails $fails")
+        }
+    }
+
+    @Test
+    fun `what was lost is not forgotten on a long trip`() {
+        val at = Protocol.pack(0, 0)
+        val wanted = Wanted().known(0, time = 5)
+        val server = Server(wanted)
+        assertTrue(server.sends(wanted.fresh(0), at))
+        wanted.notSaved(at)
+        wanted.forgetFar(500, 0, 10)
+        wanted.forgetFar(0, 0, 10)
+        assertEquals(1, wanted.fresh(0).lookUp.size)
+        wanted.lookedUp(at, 5, keep = false)
+        assertTrue(server.sends(wanted.fresh(0), at))
     }
 
     @Test
     fun `a second copy that comes while the first is saved is not lost`() {
         val at = Protocol.pack(0, 0)
-        val server = Server()
         val wanted = Wanted().known(0, time = 5)
+        val server = Server(wanted)
         assertTrue(server.sends(wanted.fresh(0), at))
         assertTrue(wanted.arrived(at))
         assertFalse(wanted.arrived(at))

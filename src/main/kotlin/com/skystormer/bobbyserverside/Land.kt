@@ -262,6 +262,8 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
                 } catch (e: OutOfMemoryError) {
                     MemoryGuard.game.ranOut()
                     onClient { notShown.add(at) }
+                } catch (_: TimeoutException) {
+                    onClient { notShown.add(at) }
                 } catch (e: Exception) {
                     if (failed.incrementAndGet() <= MAX_SAID) Log.warn("Could not show chunk {}, {}: {}", pos.x(), pos.z(), e.toString())
                 }
