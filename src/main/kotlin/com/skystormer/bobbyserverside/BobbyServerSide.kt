@@ -107,6 +107,7 @@ object BobbyServerSide : ClientModInitializer {
         val level = client.level ?: return
         if (landProblem != null) return
         val land = landOf(level) ?: return
+        MemoryGuard.tickGame()
         land.show()
         if (otherMod || problem() != null || client.player?.isDeadOrDying != false) return
         land.ask(distance())?.let(ClientPlayNetworking::send)

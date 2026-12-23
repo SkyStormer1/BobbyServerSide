@@ -69,7 +69,9 @@ if (!providers.gradleProperty("autotest").isPresent) {
 } else {
     tasks.jar { archiveClassifier = "autotest" }
 }
-tasks.withType<JavaExec>().configureEach { System.getenv("BSS_TEST")?.let { systemProperty("bobbyserverside.test", it) } }
+tasks.withType<JavaExec>().configureEach { System.getenv("BSS_TEST")?.let { systemProperty("bobbyserverside.test", it) }
+    System.getenv("BSS_HEAP")?.let { maxHeapSize = it }
+}
 
 // The local test server (`-PtestMods=lss runServer`) keeps its world and settings apart from the client's.
 loom { runs { named("server") { runDir("run-server") } } }

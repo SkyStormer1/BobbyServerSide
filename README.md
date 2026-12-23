@@ -27,6 +27,12 @@ Chunks the server has loaded for you are never touched.
 - `/bobbyserver distance <chunks>`: how far to ask for; `0` (the start setting) is your render distance
 - `/bobbyserver visited update` · `keep`: whether land you visited is updated
 
+## When memory runs short
+
+Bobby keeps every chunk within your render distance in memory, so a high render distance needs a lot of it. Above 80% in use,
+land is still saved but no more of it is shown; above 90% none is asked for either. Once there is room it carries on by itself.
+Chat says so once, and then not again for an hour; `/bobbyserver` always does. What Bobby loads itself, such as when you join, is not held back.
+
 ## Limits
 
 - What is in chests, on signs and so on is not sent, nor are mobs, item frames and paintings.

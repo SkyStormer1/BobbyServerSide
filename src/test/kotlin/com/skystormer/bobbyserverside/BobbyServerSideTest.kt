@@ -269,6 +269,64 @@ class BobbyServerSideTest {
         assertNotNull(wanted)
     }
 
+    @Test
+    fun `a chunk memory ran out on is asked for again, however often`() {
+        val at = Protocol.pack(0, 0)
+        val wanted = Wanted().known(0)
+        repeat(5) {
+            assertTrue(at in wanted.fresh(0).chunks)
+            wanted.arrived(at)
+            wanted.notSaved(at)
+        }
+        wanted.withdraw()
+        assertEquals(0, wanted.waitingFor)
+        assertTrue(at in wanted.fresh(0).chunks, "and after a pause too")
+    }
+
+    // --- Memory ---
+
+    @Test
+    fun `memory is judged by what lasts, and a level is left further down than it is reached`() {
+        var used = 0.5
+        var now = 0L
+        val guard = MemoryGuard({ used }, { now })
+        fun after(share: Double, rubbish: Double = share): MemoryGuard.Level {
+            repeat(3) {
+                used = rubbish
+                guard.tick()
+                used = share
+                now += MemoryGuard.BUCKET_MS
+                guard.tick()
+            }
+            return guard.level
+        }
+        assertEquals(MemoryGuard.Level.FINE, after(0.5, rubbish = 0.97), "rubbish that is cleared does not count")
+        assertEquals(MemoryGuard.Level.CLOSE, after(0.82))
+        assertEquals(MemoryGuard.Level.CLOSE, after(0.77), "not yet")
+        assertEquals(MemoryGuard.Level.LOW, after(0.92))
+        assertEquals(MemoryGuard.Level.LOW, after(0.85))
+        assertEquals(MemoryGuard.Level.CLOSE, after(0.78))
+        assertEquals(MemoryGuard.Level.FINE, after(0.6))
+        guard.ranOut()
+        assertEquals(MemoryGuard.Level.LOW, after(0.5), "for a while, whatever is measured")
+    }
+
+    @Test
+    fun `one warning is enough for an hour`() {
+        val warnings = Seldom()
+        assertTrue(warnings.now(1000))
+        assertFalse((1..59).any { warnings.now(1000 + it * 60_000L) })
+        assertTrue(warnings.now(1000 + 60 * 60_000L))
+    }
+
+    @Test
+    fun `the lower render distance advised has about half the chunks`() {
+        for (distance in listOf(32, 64, 100)) {
+            fun chunks(d: Int) = (2 * d + 1) * (2 * d + 1).toDouble()
+            assertEquals(0.5, chunks(MemoryGuard.lower(distance)) / chunks(distance), 0.05)
+        }
+    }
+
     /** A world of three sections with something in them; [cell] counts x + z * 16. */
     private fun world(block: (y: Int, cell: Int) -> BlockState): Array<Section> = Array(COUNT) { s ->
         val blocks = LevelChunkSection(factory)

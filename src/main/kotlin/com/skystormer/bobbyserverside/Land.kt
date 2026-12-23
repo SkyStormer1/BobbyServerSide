@@ -4,6 +4,7 @@ import de.johni0702.minecraft.bobby.ChunkSerializer
 import de.johni0702.minecraft.bobby.FakeChunkManager
 import de.johni0702.minecraft.bobby.FakeChunkStorage
 import de.johni0702.minecraft.bobby.ext.ClientChunkCacheExt
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.core.registries.Registries
@@ -41,6 +42,10 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
     private val waiting = AtomicInteger()
     private val toShow = ConcurrentLinkedQueue<Pair<ChunkPos, Supplier<LevelChunk>>>()
 
+    /** Saved but not shown, as there was too little memory. Client thread only. */
+    private val notShown = LongLinkedOpenHashSet()
+    private var withdrawn = false
+
     private var ticks = 0
 
     @Volatile private var closed = false
@@ -57,6 +62,7 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
     val mostWaitingBytes = AtomicLong()
     val inWork: Int get() = waiting.get()
     val yetToShow: Int get() = toShow.size
+    val leftOut: Int get() = notShown.size
 
     /** Whether to ask for nothing more until some of what came is saved. */
     val full: Boolean get() = waitingBytes.get() > ASK_BELOW_BYTES || waiting.get() > MAX_WAITING || toShow.size > MAX_TO_SHOW
@@ -80,6 +86,14 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
         val player = Minecraft.getInstance().player ?: return null
         // The server is still sending the chunks right around you itself.
         if (ticks < SETTLING_TICKS && ++ticks < SETTLING_TICKS) return null
+        if (MemoryGuard.game.level == MemoryGuard.Level.LOW) {
+            if (withdrawn) return null
+            // Takes back what was asked for and not sent yet.
+            withdrawn = true
+            wanted.withdraw()
+            return Protocol.Ask(LongArray(0), LongArray(0))
+        }
+        withdrawn = false
         if (full) return null
         val next = wanted.next(player.chunkPosition().x(), player.chunkPosition().z(), distance, ::isReal) ?: return null
         for (at in next.lookUp) lookUp(at)
@@ -117,14 +131,18 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
         waitingBytes.addAndGet(bytes).let { now -> mostWaitingBytes.accumulateAndGet(now, ::maxOf) }
         WORKERS.execute {
             var result: Long? = null
+            var outOfMemory = false
             try {
                 if (!closed) result = save(ChunkPos(x, z), at, time, sections)
+            } catch (e: OutOfMemoryError) {
+                MemoryGuard.game.ranOut()
+                outOfMemory = true
             } catch (e: Exception) {
                 if (failed.incrementAndGet() <= MAX_SAID) Log.warn("Could not save chunk {}, {}: {}", x, z, e.toString())
             } finally {
                 waiting.decrementAndGet()
                 waitingBytes.addAndGet(-bytes)
-                onClient { wanted.saved(at, result) }
+                onClient { if (outOfMemory) wanted.notSaved(at) else wanted.saved(at, result) }
             }
         }
     }
@@ -155,13 +173,21 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
         storage.save(pos, tag)
         // Bobby writes on a thread of its own and says nothing back: waited for now and then, or it would pile up there.
         if (saved.incrementAndGet() % WRITTEN_EVERY == 0) written = storage.synchronize(false)
-        if (bobby.shouldBeLoaded(pos.x(), pos.z())) toShow.add(pos to ChunkSerializer.deserialize(pos, tag, level).right)
+        if (bobby.shouldBeLoaded(pos.x(), pos.z())) {
+            if (roomToShow()) toShow.add(pos to ChunkSerializer.deserialize(pos, tag, level).right) else onClient { notShown.add(at) }
+        }
         workNanos.addAndGet(System.nanoTime() - started)
         return time
     }
 
     /** Client thread, every tick: puts what was saved in place of what Bobby shows, for a few milliseconds at most. */
     fun show() {
+        if (!roomToShow()) {
+            // Whole chunks, in memory until they are shown: let go of, and read again from Bobby's files later.
+            while (true) notShown.add((toShow.poll() ?: break).first.let { Protocol.pack(it.x(), it.z()) })
+            return
+        }
+        showLeftOut()
         val started = System.nanoTime()
         while (System.nanoTime() - started < SHOW_NANOS) {
             val (pos, chunk) = toShow.poll() ?: return
@@ -171,6 +197,29 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
             // In this order: the old one takes its light with it, and making the new one puts its own there. Also stops a load under way.
             bobby.unload(x, z, false)
             bobby.load(x, z, chunk.get())
+        }
+    }
+
+    private fun roomToShow() = MemoryGuard.game.level == MemoryGuard.Level.FINE
+
+    /** There is room again: a few at a time, so that it can be seen to run out. What came into view since, Bobby loaded itself. */
+    private fun showLeftOut() {
+        if (toShow.size >= SHOW_AGAIN) return
+        repeat(minOf(SHOW_AGAIN, notShown.size)) {
+            val at = notShown.removeFirstLong()
+            val pos = ChunkPos(Protocol.x(at), Protocol.z(at))
+            if (!bobby.shouldBeLoaded(pos.x(), pos.z())) return@repeat
+            WORKERS.execute {
+                try {
+                    if (closed) return@execute
+                    storage.loadTag(pos).get(30, TimeUnit.SECONDS).ifPresent { toShow.add(pos to ChunkSerializer.deserialize(pos, it, level).right) }
+                } catch (e: OutOfMemoryError) {
+                    MemoryGuard.game.ranOut()
+                    onClient { notShown.add(at) }
+                } catch (e: Exception) {
+                    if (failed.incrementAndGet() <= MAX_SAID) Log.warn("Could not show chunk {}, {}: {}", pos.x(), pos.z(), e.toString())
+                }
+            }
         }
     }
 
@@ -190,6 +239,7 @@ class Land private constructor(val level: ClientLevel, private val bobby: FakeCh
         private const val MAX_WAITING = 2000
         private const val MAX_TO_SHOW = 1500
         private const val WRITTEN_EVERY = 64
+        private const val SHOW_AGAIN = 24
         private const val SHOW_NANOS = 4_000_000L
         private const val MAX_SAID = 5
 

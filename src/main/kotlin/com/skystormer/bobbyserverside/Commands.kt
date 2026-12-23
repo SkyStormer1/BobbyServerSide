@@ -48,7 +48,9 @@ object Commands {
             lines += "Received ${land.received} chunks (${"%.1f".format(land.receivedBytes.get() / 1048576.0)} MB), saved ${land.saved}" +
                 " (${land.merged} over land you visited), left ${land.kept} as they were, ${land.failed} failed."
             lines += "Being saved: ${land.inWork}. Still to come: ${land.wanted.waitingFor}."
+            if (land.leftOut > 0) lines += "Saved but not shown yet: ${land.leftOut}."
         }
+        MemoryGuard.describe()?.let(lines::add)
         return lines
     }
 }

@@ -90,6 +90,18 @@ class Wanted {
         if (!again) settled.add(at)
     }
 
+    /** It could not be saved through no fault of its own, so it is asked for again. */
+    fun notSaved(at: Long) {
+        saving.remove(at)
+        changedWhileSaving.remove(at)
+    }
+
+    /** The server was told to send nothing more for now. */
+    fun withdraw() {
+        waiting.clear()
+        lastAsked = 0
+    }
+
     /** The server has nothing to send for it: ours is up to date, or there is no such chunk. */
     fun answered(at: Long) {
         waiting.remove(at)

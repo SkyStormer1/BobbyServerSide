@@ -16,6 +16,7 @@ object TestDriver {
     private var done = 0
     private var ticks = 0
     private var last = ""
+    private val eaten = ArrayList<ByteArray>()
 
     @JvmStatic
     fun start() = ClientTickEvents.END_CLIENT_TICK.register { client ->
@@ -30,7 +31,7 @@ object TestDriver {
     private fun progress(client: Minecraft) {
         val land = BobbyServerSide.land ?: return
         val now = "got ${land.received} (${land.receivedBytes.get() / 1024} KB) saved ${land.saved} merged ${land.merged} kept ${land.kept} failed ${land.failed} inWork ${land.inWork} " +
-            "toShow ${land.yetToShow} waiting ${land.wanted.waitingFor} settled ${land.wanted.done} most ${land.mostWaitingBytes.get() / 1024} KB work ${land.workNanos.get() / 1_000_000} ms fps ${client.fps}"
+            "toShow ${land.yetToShow} waiting ${land.wanted.waitingFor} settled ${land.wanted.done} leftOut ${land.leftOut} mem ${MemoryGuard.game.level} most ${land.mostWaitingBytes.get() / 1024} KB work ${land.workNanos.get() / 1_000_000} ms fps ${client.fps} heap ${Runtime.getRuntime().let { (it.totalMemory() - it.freeMemory()) shr 20 }}/${Runtime.getRuntime().maxMemory() shr 20}"
         if (now.substringBefore(" fps") != last) Log.info("TEST {}", now)
         last = now.substringBefore(" fps")
     }
@@ -49,6 +50,8 @@ object TestDriver {
                 val saved = bobby.storage.loadTag(ChunkPos(x shr 4, z shr 4)).get().orElse(null)
                 Log.info("TEST block {}: shown {}, saved chunk {}", rest, bobby.getChunk(x shr 4, z shr 4)?.getBlockState(BlockPos(x, y, z)), saved?.let(SavedChunk::held))
             }
+            // Takes up this many MB, or lets go of all of it with 0.
+            "eat" -> if (rest == "0") eaten.clear() else repeat(rest.toInt() * 4) { eaten.add(ByteArray(1 shl 18)) }
             "quit" -> client.stop()
         }
     }
