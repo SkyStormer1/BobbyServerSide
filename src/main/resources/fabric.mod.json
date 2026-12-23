@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "bobbyserverside",
+  "version": "${version}",
+  "name": "Bobby Server Side",
+  "description": "Asks a server running Voxy Server Side or LOD Server Support for the land around you and saves it into Bobby. Needs neither Voxy nor that mod on your side.",
+  "authors": ["SkyStormer1"],
+  "contributors": ["VoX (LOD Server Support, whose message format and code this uses)"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": { "client": [{ "value": "com.skystormer.bobbyserverside.BobbyServerSide", "adapter": "kotlin" }] },
+  "depends": {
+    "fabricloader": ">=${loader_min}",
+    "fabric-api": ">=${fabric_api_min}",
+    "fabric-language-kotlin": ">=${kotlin_min}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25"
+  },
+  "recommends": { "bobby": "*" }
+}

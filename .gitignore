@@ -1,0 +1,38 @@
+# Gradle
+.gradle/
+build/
+out/
+classes/
+
+# Loom
+.fabric/
+run/
+run2/
+remappedSrc/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+
+# OS
+.DS_Store
+Thumbs.db
+
+
+# Local only: working notes, logs, and anything a test run leaves behind
+logs/
+*.log
+*.hprof
+.kotlin/
+
+# Natives the tests unpack for Voxy
+.lwjgl/
+run-server/
+testing/
+run-old-*/
